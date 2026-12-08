@@ -32,13 +32,14 @@ Each run record includes:
 
 ### SDK Events Captured
 
-Orbit listens to the SDK's full event surface, including the step, tool timing, approval, and classification events of the SDK's stable 1.0 line.
+Orbit listens to the SDK's full event surface, including the step, tool timing, approval, classification, and operation failure events of the SDK's stable 1.x line.
 
 | SDK Events | What Orbit Records |
 |:---|:---|
 | `PromptingAgent`, `StreamingAgent`, `GeneratingImage`, `GeneratingAudio`, `GeneratingTranscription`, `GeneratingEmbeddings`, `Reranking`, `Classifying`, `StoringFile`, `CreatingStore`, `AddingFileToStore`, `RemovingFileFromStore` | Run starts (`running`) with operation, provider, model, agent class, participant, and prompt payload |
 | `AgentPrompted`, `AgentStreamed`, `ImageGenerated`, `AudioGenerated`, `TranscriptionGenerated`, `EmbeddingsGenerated`, `Reranked`, `Classified`, `FileStored`, `FileDeleted`, `StoreCreated`, `StoreDeleted`, `FileAddedToStore`, `FileRemovedFromStore` | Run completes: tokens, cost, latency, response payload, conversation link — budget alerts are checked here too |
-| `AgentFailed`, `StepFailed` (final step) | Run marked `failed` with the error message |
+| `AgentFailed`, `StepFailed` (final step) | Run marked `failed` with the error message. Tokens the provider reported before a step failed (SDK 1.4.3+) count towards the run's usage and cost |
+| `ImageFailed`, `AudioFailed`, `TranscriptionFailed`, `EmbeddingsFailed`, `RerankingFailed`, `ClassificationFailed`, `StoringFileFailed`, `CreatingStoreFailed`, `AddingFileToStoreFailed`, `RemovingFileFromStoreFailed` (SDK 1.2.2+) | Run marked `failed` with the error message and latency |
 | `StartingStep`, `StepCompleted` | Step timeline entries in the run trace, including per-provider-call wall time (`time_ms`) |
 | `InvokingTool`, `ToolInvoked` | Tool invocation trace entries, including wall time |
 | `ToolFailed` | Tool failure trace entries with the error and wall time |

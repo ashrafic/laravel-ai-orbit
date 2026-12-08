@@ -22,12 +22,22 @@ use Laravel\Ai\Events\ToolApprovalResolved;
 use Laravel\Ai\Events\ToolFailed;
 use Laravel\Ai\Events\ToolInvoked;
 use Throwable;
+use WeakMap;
 
 class AiRunRecorder
 {
+    /**
+     * Invocation IDs of failed operations, keyed by exception: ProviderFailedOver carries the same exception but no invocation ID.
+     *
+     * @var WeakMap<Throwable, string>
+     */
+    private WeakMap $failedInvocations;
+
     public function __construct(
         private readonly CostCalculator $costCalculator,
-    ) {}
+    ) {
+        $this->failedInvocations = new WeakMap;
+    }
 
     public function recordStarting(object $event, string $operation): void
     {
@@ -135,8 +145,10 @@ class AiRunRecorder
             'recorded_at' => now()->toISOString(),
         ];
 
-        $run = property_exists($event, 'invocationId')
-            ? AiRun::query()->where('invocation_id', $event->invocationId)->first()
+        $invocationId = $this->invocationIdFor($event) ?? $this->failedInvocations[$event->exception] ?? null;
+
+        $run = $invocationId
+            ? AiRun::query()->where('invocation_id', $invocationId)->first()
             : null;
 
         if (! $run) {
@@ -161,6 +173,32 @@ class AiRunRecorder
     }
 
     /**
+     * Record a failed non-agent operation (SDK 1.2.2+).
+     *
+     * @param  object{invocationId: string, exception: Throwable}  $event
+     */
+    public function recordOperationFailed(object $event, string $operation): void
+    {
+        if (! $this->shouldRecord($operation) || ! Schema::hasTable('orbit_ai_runs')) {
+            return;
+        }
+
+        $completedAt = now();
+        $startedAt = $this->existingStartedAt($event->invocationId) ?? $completedAt;
+
+        $this->upsertRun($event, [
+            'operation' => $operation,
+            'status' => 'failed',
+            'error' => $event->exception->getMessage(),
+            'latency_ms' => (int) $startedAt->diffInMilliseconds($completedAt),
+            'started_at' => $startedAt,
+            'completed_at' => $completedAt,
+        ]);
+
+        $this->failedInvocations[$event->exception] = $event->invocationId;
+    }
+
+    /**
      * Record terminal agent failures from the SDK's failure events.
      */
     public function recordFailed(AgentFailed|StepFailed $event): void
@@ -175,7 +213,7 @@ class AiRunRecorder
             'type' => 'step_failed',
             'step_number' => $event->stepNumber,
             'is_final' => $event->isFinalStep,
-            'error' => $this->summarize($event->exception),
+            'error' => $event->exception->getMessage(),
             'time_ms' => $event->time,
             'recorded_at' => now()->toISOString(),
         ] : null;
@@ -196,6 +234,22 @@ class AiRunRecorder
                 $events = $run->events ?? [];
                 $events[] = $entry;
                 $attributes['events'] = $events;
+            }
+
+            // The provider may bill a stream that died midway (SDK 1.4.3+).
+            if ($event instanceof StepFailed && isset($event->usage)) {
+                $cost = $this->costCalculator->calculate(
+                    $event->model,
+                    $event->usage->inputTokens,
+                    $event->usage->outputTokens,
+                    $this->providerFor($event),
+                );
+
+                $attributes['input_tokens'] = $run->input_tokens + $event->usage->inputTokens;
+                $attributes['output_tokens'] = $run->output_tokens + $event->usage->outputTokens;
+                $attributes['cost'] = (float) $run->cost + $cost['total'];
+                $attributes['priced'] = $cost['priced'];
+                $attributes['missing_pricing'] = $run->missing_pricing || $cost['missing_pricing'];
             }
 
             $run->update($attributes);
@@ -236,7 +290,7 @@ class AiRunRecorder
             'tool_invocation_id' => $event->toolInvocationId,
             'tool' => $event->tool::class,
             'arguments' => $this->summarize($event->arguments),
-            'error' => $this->summarize($event->exception),
+            'error' => $event->exception->getMessage(),
             'time_ms' => $event->time,
             'recorded_at' => now()->toISOString(),
         ];
@@ -550,7 +604,7 @@ class AiRunRecorder
                 ? $this->truncate((string) ($event->prompt->prompt ?? ''))
                 : null;
             $payload['attachments_count'] = isset($event->prompt->attachments)
-                ? $event->prompt->attachments->count()
+                ? count($event->prompt->attachments)
                 : null;
         }
 

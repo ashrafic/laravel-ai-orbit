@@ -2,6 +2,17 @@
 
 All notable changes to Laravel AI Orbit are documented in this file.
 
+## [2.1.0]
+
+### Added
+- **Operation Failure Observability** — Records the failure events introduced in SDK 1.2.2 for images, audio, transcription, embeddings, reranking, classification, files, and stores. These runs are now marked `failed` with their error instead of staying `running`, and a failover is attached to the failed run instead of being counted as a second failure.
+- **Usage of Failed Steps** — Tokens the provider reported before a step failed (SDK 1.4.3+) count towards the run's usage, cost, and budgets.
+- **Agent Skills** — The Playground lists the SDK's `LoadSkill` tool, with its available skills, for agents implementing `HasSkills`.
+
+### Fixed
+- **Classification on SDK 1.2+** — Every classification threw `Call to a member function count() on array` while Orbit's observability was enabled.
+- **Failure messages in run traces** — Failed tools and steps recorded an empty error. This matters more since SDK 1.4, where agents recover from tool failures and the trace is the only place the error appears.
+
 ## [2.0.0]
 
 ### Changed

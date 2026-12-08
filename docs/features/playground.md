@@ -26,7 +26,7 @@ Agents are discovered using PHP's tokenizer — no file loading or class instant
 Each discovered agent is displayed as a card showing:
 
 - **Class Name** — Fully qualified class name
-- **Tools** — Count of registered tools (if implements `HasTools`)
+- **Tools** — Count of registered tools (if implements `HasTools`), including the SDK's `LoadSkill` tool for agents with skills (`HasSkills`)
 - **Structured Output** — Badge indicating schema support
 - **Temperature** — Default temperature (from attribute or method)
 
