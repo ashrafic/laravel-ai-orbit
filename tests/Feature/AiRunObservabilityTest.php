@@ -20,6 +20,10 @@ use Laravel\Ai\Events\AgentFailed;
 use Laravel\Ai\Events\AgentPrompted;
 use Laravel\Ai\Events\Classified;
 use Laravel\Ai\Events\Classifying;
+use Laravel\Ai\Events\CreatingStore;
+use Laravel\Ai\Events\CreatingStoreFailed;
+use Laravel\Ai\Events\EmbeddingsFailed;
+use Laravel\Ai\Events\GeneratingEmbeddings;
 use Laravel\Ai\Events\PromptingAgent;
 use Laravel\Ai\Events\ProviderFailedOver;
 use Laravel\Ai\Events\StartingStep;
@@ -34,6 +38,7 @@ use Laravel\Ai\Gateway\OpenAi\OpenAiGateway;
 use Laravel\Ai\Gateway\StepResponse;
 use Laravel\Ai\Prompts\AgentPrompt;
 use Laravel\Ai\Prompts\ClassificationPrompt;
+use Laravel\Ai\Prompts\EmbeddingsPrompt;
 use Laravel\Ai\Providers\OpenAiProvider;
 use Laravel\Ai\Providers\Provider;
 use Laravel\Ai\Responses\AgentResponse;
@@ -369,6 +374,7 @@ it('records tool failures including wall time', function () {
         ->and($run->events[0])->toMatchArray([
             'type' => 'tool_failed',
             'tool_invocation_id' => 'tool-invocation-1',
+            'error' => 'Boom',
             'time_ms' => 55.5,
         ]);
 });
@@ -565,7 +571,7 @@ it('records classification runs from the Classifying and Classified events', fun
 
     $classificationProvider = new class(new OpenAiGateway(app('events')), ['name' => 'test', 'driver' => 'openai', 'key' => 'test'], app('events')) extends Provider implements ClassificationProvider
     {
-        public function classify(string|array $state, array $questions, ?string $model = null, int $timeout = 30, array $providerOptions = []): ClassificationResponse
+        public function classify(string|array $state, array $questions, ?string $model = null, int $timeout = 30, array $providerOptions = [], array $attachments = []): ClassificationResponse
         {
             return new ClassificationResponse([], new TextUsage, new Meta('test', 'gpt-test'));
         }
@@ -614,6 +620,77 @@ it('records classification runs from the Classifying and Classified events', fun
         ->and($run->input_tokens)->toBe(4)
         ->and($run->output_tokens)->toBe(2);
 });
+
+it('records failed model operations once when the provider fails over (SDK 1.2.2+)', function () {
+    $invocationId = '018f0000-0000-7000-8000-000000000113';
+    $provider = makeOpenAiProvider();
+    $prompt = new EmbeddingsPrompt(['hello'], 1536, $provider, 'embed-test');
+    $exception = new class('Rate limited') extends RuntimeException implements FailoverableException {};
+
+    event(new GeneratingEmbeddings($invocationId, $provider, 'embed-test', $prompt));
+    event(new EmbeddingsFailed($invocationId, $provider, 'embed-test', $prompt, $exception));
+    event(new ProviderFailedOver($provider, 'embed-test', $exception));
+
+    $run = AiRun::query()->sole();
+
+    expect($run->operation)->toBe('embeddings')
+        ->and($run->status)->toBe('failed')
+        ->and($run->error)->toBe('Rate limited')
+        ->and($run->latency_ms)->not->toBeNull()
+        ->and($run->completed_at)->not->toBeNull()
+        ->and($run->events[0]['type'])->toBe('failover');
+})->skip(fn () => ! class_exists(EmbeddingsFailed::class), 'Requires laravel/ai 1.2.2+');
+
+it('records failed store operations (SDK 1.2.2+)', function () {
+    $invocationId = '018f0000-0000-7000-8000-000000000114';
+    $provider = makeOpenAiProvider();
+
+    event(new CreatingStore($invocationId, $provider, 'docs', null, collect(), null));
+    event(new CreatingStoreFailed($invocationId, $provider, 'docs', null, collect(), null, new RuntimeException('Boom')));
+
+    $run = AiRun::query()->sole();
+
+    expect($run->operation)->toBe('store')
+        ->and($run->status)->toBe('failed')
+        ->and($run->error)->toBe('Boom');
+})->skip(fn () => ! class_exists(CreatingStoreFailed::class), 'Requires laravel/ai 1.2.2+');
+
+it('does not record failures of excluded operations', function () {
+    config()->set('ai-orbit.observability.excluded_operations', ['store']);
+
+    event(new CreatingStoreFailed('018f0000-0000-7000-8000-000000000115', makeOpenAiProvider(), 'docs', null, collect(), null, new RuntimeException('Boom')));
+
+    expect(AiRun::query()->count())->toBe(0);
+})->skip(fn () => ! class_exists(CreatingStoreFailed::class), 'Requires laravel/ai 1.2.2+');
+
+it('bills the usage a provider reported before a step failed (SDK 1.4.3+)', function () {
+    $invocationId = '018f0000-0000-7000-8000-000000000116';
+    [$prompt] = makeRunFixtures(invocationId: $invocationId);
+
+    PricingRule::query()->create([
+        'provider' => 'openai',
+        'model' => 'gpt-test',
+        'input_cost_per_1m' => 1.0,
+        'output_cost_per_1m' => 2.0,
+    ]);
+
+    event(new PromptingAgent($invocationId, $prompt));
+
+    foreach ([1, 2] as $attempt) {
+        event(new StepFailed($invocationId, 1, $prompt->agent, makeOpenAiProvider(), 'gpt-test', true, new RuntimeException('Stream died'), 5.0, new TextUsage(inputTokens: 1000000, outputTokens: 500000)));
+    }
+
+    event(new AgentFailed($invocationId, $prompt, new RuntimeException('Stream died')));
+
+    $run = AiRun::query()->sole();
+
+    expect($run->status)->toBe('failed')
+        ->and($run->input_tokens)->toBe(2000000)
+        ->and($run->output_tokens)->toBe(1000000)
+        ->and((float) $run->cost)->toBe(4.0)
+        ->and($run->priced)->toBeTrue()
+        ->and($run->events[0]['error'])->toBe('Stream died');
+})->skip(fn () => ! property_exists(StepFailed::class, 'usage'), 'Requires laravel/ai 1.4.3+');
 
 function makeTestTool(): Tool
 {

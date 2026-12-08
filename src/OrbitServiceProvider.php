@@ -26,14 +26,19 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Ai\Events\AddingFileToStore;
+use Laravel\Ai\Events\AddingFileToStoreFailed;
 use Laravel\Ai\Events\AgentFailed;
 use Laravel\Ai\Events\AgentFailedOver;
 use Laravel\Ai\Events\AgentPrompted;
 use Laravel\Ai\Events\AgentStreamed;
+use Laravel\Ai\Events\AudioFailed;
 use Laravel\Ai\Events\AudioGenerated;
+use Laravel\Ai\Events\ClassificationFailed;
 use Laravel\Ai\Events\Classified;
 use Laravel\Ai\Events\Classifying;
 use Laravel\Ai\Events\CreatingStore;
+use Laravel\Ai\Events\CreatingStoreFailed;
+use Laravel\Ai\Events\EmbeddingsFailed;
 use Laravel\Ai\Events\EmbeddingsGenerated;
 use Laravel\Ai\Events\FileAddedToStore;
 use Laravel\Ai\Events\FileDeleted;
@@ -43,24 +48,29 @@ use Laravel\Ai\Events\GeneratingAudio;
 use Laravel\Ai\Events\GeneratingEmbeddings;
 use Laravel\Ai\Events\GeneratingImage;
 use Laravel\Ai\Events\GeneratingTranscription;
+use Laravel\Ai\Events\ImageFailed;
 use Laravel\Ai\Events\ImageGenerated;
 use Laravel\Ai\Events\InvokingTool;
 use Laravel\Ai\Events\PromptingAgent;
 use Laravel\Ai\Events\ProviderFailedOver;
 use Laravel\Ai\Events\RemovingFileFromStore;
+use Laravel\Ai\Events\RemovingFileFromStoreFailed;
 use Laravel\Ai\Events\Reranked;
 use Laravel\Ai\Events\Reranking;
+use Laravel\Ai\Events\RerankingFailed;
 use Laravel\Ai\Events\StartingStep;
 use Laravel\Ai\Events\StepCompleted;
 use Laravel\Ai\Events\StepFailed;
 use Laravel\Ai\Events\StoreCreated;
 use Laravel\Ai\Events\StoreDeleted;
 use Laravel\Ai\Events\StoringFile;
+use Laravel\Ai\Events\StoringFileFailed;
 use Laravel\Ai\Events\StreamingAgent;
 use Laravel\Ai\Events\ToolApprovalRequested;
 use Laravel\Ai\Events\ToolApprovalResolved;
 use Laravel\Ai\Events\ToolFailed;
 use Laravel\Ai\Events\ToolInvoked;
+use Laravel\Ai\Events\TranscriptionFailed;
 use Laravel\Ai\Events\TranscriptionGenerated;
 use Livewire\Livewire;
 
@@ -76,6 +86,7 @@ class OrbitServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(Orbit::class);
+        $this->app->singleton(AiRunRecorder::class);
 
         $this->app->singleton(
             AgentRegistryContract::class,
@@ -258,6 +269,25 @@ class OrbitServiceProvider extends ServiceProvider
             $events->listen($event, function (object $event) use ($operation): void {
                 $this->app->make(AiRunRecorder::class)->recordCompleted($event, $operation);
                 $this->app->make(BudgetMonitor::class)->checkCompletedEvent($event);
+            });
+        }
+
+        $failedEvents = [
+            ImageFailed::class => 'image',
+            AudioFailed::class => 'audio',
+            TranscriptionFailed::class => 'transcription',
+            EmbeddingsFailed::class => 'embeddings',
+            RerankingFailed::class => 'reranking',
+            ClassificationFailed::class => 'classification',
+            StoringFileFailed::class => 'file',
+            CreatingStoreFailed::class => 'store',
+            AddingFileToStoreFailed::class => 'store_file',
+            RemovingFileFromStoreFailed::class => 'store_file',
+        ];
+
+        foreach ($failedEvents as $event => $operation) {
+            $events->listen($event, function (ImageFailed|AudioFailed|TranscriptionFailed|EmbeddingsFailed|RerankingFailed|ClassificationFailed|StoringFileFailed|CreatingStoreFailed|AddingFileToStoreFailed|RemovingFileFromStoreFailed $event) use ($operation): void {
+                $this->app->make(AiRunRecorder::class)->recordOperationFailed($event, $operation);
             });
         }
 

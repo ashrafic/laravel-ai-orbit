@@ -8,9 +8,11 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Laravel\Ai\Attributes\Temperature;
 use Laravel\Ai\Contracts\Agent;
+use Laravel\Ai\Contracts\HasSkills;
 use Laravel\Ai\Contracts\HasStructuredOutput;
 use Laravel\Ai\Contracts\HasTools;
 use Laravel\Ai\Contracts\Tool;
+use Laravel\Ai\Tools\LoadSkill;
 use Laravel\Ai\Tools\ToolNameResolver;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -74,7 +76,6 @@ class AgentRegistry implements AgentRegistryContract
         }
 
         try {
-            $implementsHasTools = is_subclass_of($class, HasTools::class);
             $hasSchema = is_subclass_of($class, HasStructuredOutput::class);
             $instructions = '';
             $tools = [];
@@ -113,9 +114,16 @@ class AgentRegistry implements AgentRegistryContract
                     }
                 }
 
-                if ($implementsHasTools && $instance instanceof HasTools) {
+                if ($instance instanceof HasTools || $instance instanceof HasSkills) {
                     try {
-                        foreach ($instance->tools() as $tool) {
+                        $agentTools = $instance instanceof HasTools ? [...$instance->tools()] : [];
+
+                        if ($instance instanceof HasSkills) {
+                            $agentTools = LoadSkill::mergeInto($agentTools, $instance);
+                        }
+
+                        /** @var object $tool */
+                        foreach ($agentTools as $tool) {
                             $name = $tool instanceof Tool
                                 ? ToolNameResolver::resolve($tool)
                                 : class_basename($tool);
